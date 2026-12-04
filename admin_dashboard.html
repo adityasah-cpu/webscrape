@@ -403,7 +403,10 @@
             <h1>📊 Admin Analytics</h1>
             <p>Comprehensive User & Engagement Analytics</p>
         </div>
-        <button class="btn-logout" onclick="logout()">Logout</button>
+        <div style="display: flex; gap: 12px;">
+            <button class="btn-logout" onclick="goToJobPortal()" style="background: #4CAF50; border: none;">💼 Job Portal</button>
+            <button class="btn-logout" onclick="logout()">Logout</button>
+        </div>
     </div>
 
     <div class="container">
@@ -641,6 +644,10 @@
 
     <script>
         const API_URL = '/api/admin';
+
+        function goToJobPortal() {
+            window.location.href = '/';
+        }
 
         async function logout() {
             try {

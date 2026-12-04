@@ -76,6 +76,7 @@
             <a href="#" class="brand" onclick="window.scrollTo({top:0, behavior:'smooth'}); return false;"><div class="brand-icon">🚀</div><span>Novagig</span></a>
         </div>
         <div class="header-right">
+            <button class="btn btn-secondary" id="adminToggleBtn" style="display: none;" onclick="toggleAdminMode()">📊 Admin Dashboard</button>
             <div class="user-menu" id="userMenu" style="display: none;"><div class="avatar" id="userAvatar">?</div><span id="userName" style="font-size: 13px; font-weight: 600; color: var(--text);">Loading...</span></div>
             <button class="btn btn-outline" id="logoutBtn" style="display: none;">Logout</button>
         </div>
@@ -341,6 +342,14 @@
         let currentUser = null;
         let isNewUser = false;
         let currentPage = 1;
+        let userIsAdmin = false;
+
+        // Toggle between admin dashboard and job portal
+        function toggleAdminMode() {
+            if (userIsAdmin) {
+                window.location.href = '/admin';
+            }
+        }
         let allJobs = [];
         const itemsPerPage = 10;
         let jobsFromResume = false;
@@ -368,9 +377,16 @@
                     const adminCheckResponse = await fetch(`${API}/check-admin`, { credentials: 'include' });
                     const adminData = await adminCheckResponse.json();
 
+                    // Store admin status in sessionStorage
+                    sessionStorage.setItem('userIsAdmin', adminData.is_admin ? 'true' : 'false');
+
                     if (adminData.is_admin) {
-                        window.location.href = '/admin';
-                        return;
+                        userIsAdmin = true;
+                        // Show admin toggle button instead of immediate redirect
+                        document.getElementById('adminToggleBtn').style.display = 'inline-flex';
+                        // Optionally auto-redirect to admin if preferred
+                        // window.location.href = '/admin';
+                        // return;
                     }
 
                     // Clean up URL parameter from sign-in and show onboarding
@@ -834,6 +850,13 @@
         }
 
         document.addEventListener('DOMContentLoaded', async function() {
+            // Restore admin status on page load
+            const savedAdminStatus = sessionStorage.getItem('userIsAdmin');
+            if (savedAdminStatus === 'true') {
+                userIsAdmin = true;
+                document.getElementById('adminToggleBtn').style.display = 'inline-flex';
+            }
+
             await disableNonWorkingSources();
             loadJobs();
         });
