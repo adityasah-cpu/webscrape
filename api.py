@@ -130,9 +130,9 @@ def is_admin_user(email: str) -> bool:
 
     # Check allowed admin emails - ONLY these specific 5 emails
     allowed_emails = os.getenv('ALLOWED_ADMIN_EMAILS', '').split(',')
-    allowed_emails = [e.strip() for e in allowed_emails if e.strip()]
+    allowed_emails = [e.strip().lower() for e in allowed_emails if e.strip()]
 
-    return email in allowed_emails
+    return email.lower() in allowed_emails
 
 
 # Admin decorator - check if user is admin
