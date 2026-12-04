@@ -146,6 +146,17 @@
             box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
         }
 
+        .btn-load:disabled {
+            background: #d1d5db;
+            cursor: not-allowed;
+            box-shadow: none;
+        }
+
+        .btn-load:disabled:hover {
+            background: #d1d5db;
+            box-shadow: none;
+        }
+
         .error-message {
             background: #fee2e2;
             color: #991b1b;
@@ -430,6 +441,17 @@
             <div id="users-view" class="tab-content active">
                 <div class="table-card">
                     <h2><span>📋</span>User Details</h2>
+                    <!-- Filters -->
+                    <div class="selector-card" style="margin-bottom: 20px;">
+                        <div class="selector-group">
+                            <label style="font-weight: 600; margin-right: 12px;">CV Uploaded:</label>
+                            <select id="cvFilter" onchange="applyUserFilters()" style="padding: 8px 12px; border: 1px solid var(--color-border-default); border-radius: var(--radius-sm); font-size: 14px;">
+                                <option value="">All</option>
+                                <option value="yes">Yes</option>
+                                <option value="no">No</option>
+                            </select>
+                        </div>
+                    </div>
                     <div class="table-wrapper">
                         <table>
                             <thead>
@@ -447,6 +469,17 @@
                             </thead>
                             <tbody id="usersTable"></tbody>
                         </table>
+                    </div>
+                    <!-- Pagination -->
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 0; border-top: 1px solid var(--color-border-default); margin-top: 16px;">
+                        <div style="font-size: 14px; color: var(--color-text-secondary);">
+                            Showing <span id="userPaginationInfo">0</span> of <span id="userTotalInfo">0</span> users
+                        </div>
+                        <div style="display: flex; gap: 8px;">
+                            <button class="btn-load" id="userPrevBtn" onclick="prevUserPage()" style="padding: 8px 16px;">← Previous</button>
+                            <span id="userPageInfo" style="padding: 8px 12px; color: var(--color-text-secondary);">Page 1</span>
+                            <button class="btn-load" id="userNextBtn" onclick="nextUserPage()" style="padding: 8px 16px;">Next →</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -645,6 +678,12 @@
     <script>
         const API_URL = '/api/admin';
 
+        // Pagination variables
+        let allUsers = [];
+        let filteredUsers = [];
+        let userCurrentPage = 1;
+        const usersPerPage = 20;
+
         function goToJobPortal() {
             window.location.href = '/';
         }
@@ -785,27 +824,71 @@
         }
 
         function updateUsersTable(usersData) {
-            const users = usersData.users || [];
-            const tbody = document.getElementById('usersTable');
+            allUsers = usersData.users || [];
+            userCurrentPage = 1;
+            applyUserFilters();
+        }
 
-            if (users.length === 0) {
+        function applyUserFilters() {
+            const cvFilter = document.getElementById('cvFilter').value;
+
+            filteredUsers = allUsers.filter(user => {
+                if (cvFilter === 'yes') return user.cv_uploaded === true || user.cv_uploaded === 1;
+                if (cvFilter === 'no') return user.cv_uploaded === false || user.cv_uploaded === 0;
+                return true;
+            });
+
+            userCurrentPage = 1;
+            displayUserPage();
+        }
+
+        function displayUserPage() {
+            const tbody = document.getElementById('usersTable');
+            const totalPages = Math.ceil(filteredUsers.length / usersPerPage);
+            const startIdx = (userCurrentPage - 1) * usersPerPage;
+            const endIdx = startIdx + usersPerPage;
+            const pageUsers = filteredUsers.slice(startIdx, endIdx);
+
+            if (filteredUsers.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 32px;">No users found</td></tr>';
-                return;
+            } else {
+                tbody.innerHTML = pageUsers.map(user => `
+                    <tr>
+                        <td><strong>${user.name || 'N/A'}</strong></td>
+                        <td>${user.email}</td>
+                        <td>${user.registration_num || 'N/A'}</td>
+                        <td><span class="badge ${user.cv_uploaded ? 'badge-yes' : 'badge-no'}">${user.cv_uploaded ? 'Yes' : 'No'}</span></td>
+                        <td>${user.jobs_viewed || 0}</td>
+                        <td>${user.jobs_clicked || 0}</td>
+                        <td>${user.jobs_applied || 0}</td>
+                        <td>${formatDate(user.first_login)}</td>
+                        <td>${formatDate(user.last_active)}</td>
+                    </tr>
+                `).join('');
             }
 
-            tbody.innerHTML = users.map(user => `
-                <tr>
-                    <td><strong>${user.name || 'N/A'}</strong></td>
-                    <td>${user.email}</td>
-                    <td>${user.registration_num || 'N/A'}</td>
-                    <td><span class="badge ${user.cv_uploaded ? 'badge-yes' : 'badge-no'}">${user.cv_uploaded ? 'Yes' : 'No'}</span></td>
-                    <td>${user.jobs_viewed || 0}</td>
-                    <td>${user.jobs_clicked || 0}</td>
-                    <td>${user.jobs_applied || 0}</td>
-                    <td>${formatDate(user.first_login)}</td>
-                    <td>${formatDate(user.last_active)}</td>
-                </tr>
-            `).join('');
+            document.getElementById('userPaginationInfo').textContent = pageUsers.length;
+            document.getElementById('userTotalInfo').textContent = filteredUsers.length;
+            document.getElementById('userPageInfo').textContent = `Page ${userCurrentPage} of ${totalPages || 1}`;
+            document.getElementById('userPrevBtn').disabled = userCurrentPage === 1;
+            document.getElementById('userNextBtn').disabled = userCurrentPage >= totalPages;
+        }
+
+        function prevUserPage() {
+            if (userCurrentPage > 1) {
+                userCurrentPage--;
+                displayUserPage();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+        }
+
+        function nextUserPage() {
+            const totalPages = Math.ceil(filteredUsers.length / usersPerPage);
+            if (userCurrentPage < totalPages) {
+                userCurrentPage++;
+                displayUserPage();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
         }
 
         function updateUpdates(updatesData) {
