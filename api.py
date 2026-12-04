@@ -4990,4 +4990,4 @@ if __name__ == "__main__":
     # duration. Safe to enable here since the one piece of shared
     # mutable state (the in-memory jobs cache) already uses its own
     # threading.Lock().
-    app.run(debug=flask_debug, port=5000, threaded=True)
+    app.run(debug=flask_debug, port=5050, threaded=True)
