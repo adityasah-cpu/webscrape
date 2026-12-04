@@ -2609,14 +2609,25 @@ def _fallback_ats_score(resume_text: str) -> Dict[str, Any]:
             score += points
 
     # Check for technical skills
-    tech_skills = ["python", "java", "javascript", "c++", "sql", "git", "aws", "docker", "react", "api"]
+    tech_skills = ["python", "java", "javascript", "c++", "sql", "git", "aws", "docker", "react", "api",
+                   "node", "typescript", "kubernetes", "terraform", "jenkins", "linux", "html", "css"]
     found_skills = sum(1 for skill in tech_skills if skill in text)
     score += min(found_skills * 2, 15)
 
-    # Check for soft skills
-    soft_skills = ["communication", "leadership", "teamwork", "problem solving", "analysis"]
+    # Check for soft skills (communication, leadership)
+    soft_skills = ["communication", "leadership", "teamwork", "problem solving", "analysis",
+                   "critical thinking", "presentation", "mentoring", "coaching"]
     found_soft = sum(1 for skill in soft_skills if skill in text)
     score += min(found_soft * 1.5, 10)
+
+    # Check for non-technical skills (business, marketing, management)
+    non_tech_skills = ["digital marketing", "marketing", "sales", "customer service", "project management",
+                       "business analysis", "stakeholder management", "content writing", "social media",
+                       "business development", "account management", "event management", "public relations",
+                       "negotiation", "strategic planning", "market research", "data analysis", "analytics",
+                       "product management", "user experience", "graphic design", "copywriting", "seo"]
+    found_non_tech = sum(1 for skill in non_tech_skills if skill in text)
+    score += min(found_non_tech * 1.5, 15)
 
     # Check for quantified achievements
     if any(char.isdigit() for char in text):
@@ -2944,6 +2955,36 @@ def analyze_resume_categories(resume_text: str) -> Dict[str, Any]:
     overall_score = round(sum(c["score"] for c in categories.values()) / len(categories))
 
     return {"overall_score": overall_score, "categories": categories}
+
+
+def extract_all_skills(resume_text: str) -> Dict[str, List[str]]:
+    """Extract and categorize all skills found in resume: technical, soft, and non-technical."""
+    text = resume_text.lower()
+
+    # Technical skills
+    tech_skills = ["python", "java", "javascript", "c++", "sql", "git", "aws", "docker", "react", "api",
+                   "node", "typescript", "kubernetes", "terraform", "jenkins", "linux", "html", "css"]
+    found_tech = [skill for skill in tech_skills if skill in text]
+
+    # Soft skills (communication, leadership)
+    soft_skills = ["communication", "leadership", "teamwork", "problem solving", "analysis",
+                   "critical thinking", "presentation", "mentoring", "coaching"]
+    found_soft = [skill for skill in soft_skills if skill in text]
+
+    # Non-technical skills (business, marketing, management)
+    non_tech_skills = ["digital marketing", "marketing", "sales", "customer service", "project management",
+                       "business analysis", "stakeholder management", "content writing", "social media",
+                       "business development", "account management", "event management", "public relations",
+                       "negotiation", "strategic planning", "market research", "data analysis", "analytics",
+                       "product management", "user experience", "graphic design", "copywriting", "seo"]
+    found_non_tech = [skill for skill in non_tech_skills if skill in text]
+
+    return {
+        "technical_skills": found_tech,
+        "soft_skills": found_soft,
+        "non_technical_skills": found_non_tech,
+        "all_skills": list(set(found_tech + found_soft + found_non_tech))
+    }
 
 
 def build_job_text(job: Dict[str, Any]) -> str:
@@ -3318,9 +3359,12 @@ def match_resume() -> Any:
 
         if not candidate_jobs:
             logger.info(f"Resume '{original_filename}': no {experience_level} jobs in the DB to match against")
-            # Still calculate ATS score even if no jobs available
+            # Still calculate ATS score and extract skills even if no jobs available
             ats_result = evaluate_ats_score(original_filename, raw_bytes)
             ats_score = ats_result.get("score", 0) / 100 if ats_result.get("score") else 0
+
+            # Extract all skills from resume
+            skills = extract_all_skills(resume_text)
 
             return jsonify({
                 "success": True,
@@ -3339,6 +3383,11 @@ def match_resume() -> Any:
                 "total_jobs_considered": 0,
                 "experience_level": experience_level,
                 "resume_domains": resume_domains,
+                "skills_detected": {
+                    "technical_skills": skills["technical_skills"],
+                    "soft_skills": skills["soft_skills"],
+                    "non_technical_skills": skills["non_technical_skills"]
+                },
                 "message": f"No {experience_level} jobs available yet. Fetch jobs first, then upload your resume."
             })
 
@@ -3356,6 +3405,9 @@ def match_resume() -> Any:
         # Calculate ATS score
         ats_result = evaluate_ats_score(original_filename, raw_bytes)
         ats_score = ats_result.get("score", 0) / 100 if ats_result.get("score") else 0
+
+        # Extract all skills from resume
+        skills = extract_all_skills(resume_text)
 
         scored = score_job_match(resume_text, candidate_jobs)
         top_matches = scored[:top_n]
@@ -3384,7 +3436,12 @@ def match_resume() -> Any:
             "total_jobs_considered": len(candidate_jobs),
             "experience_level": experience_level,
             "resume_domains": resume_domains,
-            "resume_chars_extracted": len(resume_text)
+            "resume_chars_extracted": len(resume_text),
+            "skills_detected": {
+                "technical_skills": skills["technical_skills"],
+                "soft_skills": skills["soft_skills"],
+                "non_technical_skills": skills["non_technical_skills"]
+            }
         })
 
     except HTTPException:
