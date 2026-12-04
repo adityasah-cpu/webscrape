@@ -441,17 +441,6 @@
             <div id="users-view" class="tab-content active">
                 <div class="table-card">
                     <h2><span>📋</span>User Details</h2>
-                    <!-- Filters -->
-                    <div class="selector-card" style="margin-bottom: 20px;">
-                        <div class="selector-group">
-                            <label style="font-weight: 600; margin-right: 12px;">CV Uploaded:</label>
-                            <select id="cvFilter" onchange="applyUserFilters()" style="padding: 8px 12px; border: 1px solid var(--color-border-default); border-radius: var(--radius-sm); font-size: 14px;">
-                                <option value="">All</option>
-                                <option value="yes">Yes</option>
-                                <option value="no">No</option>
-                            </select>
-                        </div>
-                    </div>
                     <div class="table-wrapper">
                         <table>
                             <thead>
@@ -459,7 +448,14 @@
                                     <th>Name</th>
                                     <th>Email</th>
                                     <th>Registration #</th>
-                                    <th>CV Uploaded</th>
+                                    <th style="display: flex; align-items: center; gap: 8px; justify-content: space-between;">
+                                        CV Uploaded
+                                        <select id="cvFilter" onchange="applyUserFilters()" style="padding: 6px 8px; border: 1px solid var(--color-border-default); border-radius: 4px; font-size: 12px; width: auto;">
+                                            <option value="">All</option>
+                                            <option value="yes">Yes</option>
+                                            <option value="no">No</option>
+                                        </select>
+                                    </th>
                                     <th>Jobs Viewed</th>
                                     <th>Jobs Clicked</th>
                                     <th>Jobs Applied</th>
