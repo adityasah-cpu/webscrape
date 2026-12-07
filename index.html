@@ -435,22 +435,23 @@
             loadJobs();
         }
 
-        // Calculate ATS score
+        // Calculate ATS score and fetch matching jobs
         async function calculateATS() {
             if (!selectedResumeFile) {
                 alert('No resume selected. Please go back and select a resume.');
                 return;
             }
 
-            // Show processing step
+            // Show processing step - KEEP MODAL OPEN
             document.getElementById('step2').style.display = 'none';
             document.getElementById('step3').style.display = 'block';
 
             try {
                 const formData = new FormData();
                 formData.append('resume', selectedResumeFile);
+                formData.append('experience_level', userExperienceLevel || 'fresher');
 
-                const response = await fetch(`${API}/ats-score`, {
+                const response = await fetch(`${API}/match-resume`, {
                     method: 'POST',
                     credentials: 'include',
                     body: formData
@@ -459,13 +460,14 @@
                 const data = await response.json();
 
                 if (data.success) {
-                    // After ATS is calculated, close modal and load page with pre-fetched jobs
-                    setTimeout(() => {
-                        document.getElementById('onboardingModal').style.display = 'none';
-                        loadJobsBasedOnResume(data.ats_score);
-                    }, 2000);
+                    // Store resume analysis result globally for later use
+                    window.resumeAnalysisResult = data;
+
+                    // Load jobs based on resume analysis
+                    document.getElementById('onboardingModal').style.display = 'none';
+                    loadJobsBasedOnResume(data);
                 } else {
-                    alert('Error calculating ATS score. Please try again.');
+                    alert('Error analyzing resume. Please try again.');
                     document.getElementById('step3').style.display = 'none';
                     document.getElementById('step2').style.display = 'block';
                 }
@@ -484,9 +486,45 @@
         }
 
         // Load jobs based on resume analysis
-        function loadJobsBasedOnResume(atsScore) {
-            // Load jobs with ATS score preference
-            loadJobs(atsScore);
+        function loadJobsBasedOnResume(resumeData) {
+            // Load jobs - analysis already done by backend
+            // Jobs will be populated from the resume data matches
+            if (resumeData.matches && resumeData.matches.length > 0) {
+                // Jobs already matched in backend, display them
+                displayResumeMatchedJobs(resumeData);
+            } else {
+                // No matched jobs, load all jobs
+                loadJobs();
+            }
+        }
+
+        // Display jobs matched from resume analysis
+        function displayResumeMatchedJobs(resumeData) {
+            const jobsContainer = document.querySelector('.jobs-container');
+            if (!jobsContainer || !resumeData.matches) {
+                loadJobs();
+                return;
+            }
+
+            const html = resumeData.matches.map(job => `
+                <div class="job-card" onclick="selectJob('${job.id}')">
+                    <div class="job-header">
+                        <div>
+                            <h3>${job.title}</h3>
+                            <p class="company">${job.company || 'N/A'}</p>
+                        </div>
+                        <span class="match-score" style="background: ${job.match_score >= 80 ? '#10b981' : job.match_score >= 60 ? '#f59e0b' : '#ef4444'};">
+                            ${job.match_score || 0}% match
+                        </span>
+                    </div>
+                    <p class="job-description">${(job.description || '').substring(0, 200)}...</p>
+                    <div class="job-tags">
+                        ${(job.skills || []).slice(0, 5).map(skill => `<span class="tag">${skill}</span>`).join('')}
+                    </div>
+                </div>
+            `).join('');
+
+            jobsContainer.innerHTML = html || '<p>No matching jobs found. Try refining your search.</p>';
         }
 
         // Load user info on page load
@@ -987,8 +1025,8 @@
                     return;
                 }
 
-                // Store detected domains for pre-fetch
-                detectedDomains = data.resume_domains || [];
+                // Store detected skills for reference
+                detectedSkills = data.resume_profile?.skills_used_for_matching || [];
 
                 // Hide loading
                 document.getElementById('uploadLoading').style.display = 'none';
@@ -1030,11 +1068,12 @@
             else interpretation = '❌ Needs work - Major updates needed';
             document.getElementById('scoreInterpretation').textContent = interpretation;
 
-            // Detected domains
-            const domainsHtml = (data.resume_domains || []).map(d =>
-                `<span style="background: rgba(217,119,6,0.1); color: #d97706; padding: 6px 12px; border-radius: 20px; font-size: 13px; font-weight: 500;">${d}</span>`
+            // Detected skills (from resume profile)
+            const allSkills = data.resume_profile?.skills_used_for_matching || [];
+            const skillsHtml = allSkills.map(s =>
+                `<span style="background: rgba(217,119,6,0.1); color: #d97706; padding: 6px 12px; border-radius: 20px; font-size: 13px; font-weight: 500;">${s}</span>`
             ).join('');
-            document.getElementById('detectedDomains').innerHTML = domainsHtml || '<span style="color: #9b8b7e; font-size: 13px;">No specific domains detected</span>';
+            document.getElementById('detectedDomains').innerHTML = skillsHtml || '<span style="color: #9b8b7e; font-size: 13px;">No specific skills detected</span>';
 
             // Category scores
             if (data.category_scores) {

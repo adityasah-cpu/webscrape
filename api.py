@@ -2987,6 +2987,35 @@ def extract_all_skills(resume_text: str) -> Dict[str, List[str]]:
     }
 
 
+def fetch_jobs_by_skills(skills: List[str], experience_level: str, all_jobs: List[Dict[str, Any]], limit: int = 100) -> List[Dict[str, Any]]:
+    """Fetch jobs matching the extracted skills from resume.
+    Searches job titles, descriptions, and domains for skill keywords.
+    Returns deduplicated jobs sorted by relevance."""
+    if not skills:
+        return []
+
+    text_lower = [skill.lower() for skill in skills]
+    matched_jobs = {}  # Use dict to deduplicate by job ID
+
+    for job in all_jobs:
+        job_text = f"{job.get('title', '')} {job.get('description', '')} {job.get('domains', '')}".lower()
+
+        # Count how many skills match in this job
+        skill_matches = sum(1 for skill in text_lower if skill in job_text)
+
+        if skill_matches > 0:
+            # Use job ID as key to deduplicate
+            job_id = job.get('id') or job.get('title')
+            if job_id not in matched_jobs:
+                matched_jobs[job_id] = {**job, '_skill_match_count': skill_matches}
+
+    # Sort by skill match count (descending)
+    sorted_jobs = sorted(matched_jobs.values(), key=lambda j: j['_skill_match_count'], reverse=True)
+
+    # Return limited results
+    return sorted_jobs[:limit]
+
+
 def build_job_text(job: Dict[str, Any]) -> str:
     """Build searchable text from a job object for TF-IDF matching.
     Title is repeated to weight it more heavily than the other short
@@ -3348,23 +3377,28 @@ def match_resume() -> Any:
                 "error": "experience_level is required and must be 'fresher' or 'experienced'"
             }), 400
 
-        resume_domains = extract_resume_keywords(resume_text)
-        logger.info(f"Resume '{original_filename}': detected domains {resume_domains}, experience_level={experience_level}")
+        # Extract all skills from resume (dynamic, not hardcoded domains)
+        skills = extract_all_skills(resume_text)
+        all_skills = skills["all_skills"]  # Combined list of all extracted skills
+
+        logger.info(f"Resume '{original_filename}': detected skills {all_skills}, experience_level={experience_level}")
 
         all_jobs = load_jobs_from_db(current_user_email())
+
+        # Filter jobs by experience level first
         if experience_level == "fresher":
-            candidate_jobs = [j for j in all_jobs if is_fresher_job(j)]
+            level_filtered_jobs = [j for j in all_jobs if is_fresher_job(j)]
         else:
-            candidate_jobs = [j for j in all_jobs if is_experienced_job(j)]
+            level_filtered_jobs = [j for j in all_jobs if is_experienced_job(j)]
+
+        # Fetch jobs matching the extracted skills dynamically
+        candidate_jobs = fetch_jobs_by_skills(all_skills, experience_level, level_filtered_jobs, limit=200)
 
         if not candidate_jobs:
-            logger.info(f"Resume '{original_filename}': no {experience_level} jobs in the DB to match against")
+            logger.info(f"Resume '{original_filename}': no {experience_level} jobs in the DB matching extracted skills")
             # Still calculate ATS score and extract skills even if no jobs available
             ats_result = evaluate_ats_score(original_filename, raw_bytes)
             ats_score = ats_result.get("score", 0) / 100 if ats_result.get("score") else 0
-
-            # Extract all skills from resume
-            skills = extract_all_skills(resume_text)
 
             return jsonify({
                 "success": True,
@@ -3379,15 +3413,17 @@ def match_resume() -> Any:
                     "Tailoring": min(ats_score * 1.2, 1.0)
                 },
                 "feedback": ats_result.get("feedback", "Resume analysis complete."),
+                "resume_profile": {
+                    "skills": {
+                        "technical_skills": skills["technical_skills"],
+                        "soft_skills": skills["soft_skills"],
+                        "non_technical_skills": skills["non_technical_skills"]
+                    },
+                    "skills_used_for_matching": all_skills
+                },
                 "matches": [],
                 "total_jobs_considered": 0,
                 "experience_level": experience_level,
-                "resume_domains": resume_domains,
-                "skills_detected": {
-                    "technical_skills": skills["technical_skills"],
-                    "soft_skills": skills["soft_skills"],
-                    "non_technical_skills": skills["non_technical_skills"]
-                },
                 "message": f"No {experience_level} jobs available yet. Fetch jobs first, then upload your resume."
             })
 
@@ -3405,9 +3441,6 @@ def match_resume() -> Any:
         # Calculate ATS score
         ats_result = evaluate_ats_score(original_filename, raw_bytes)
         ats_score = ats_result.get("score", 0) / 100 if ats_result.get("score") else 0
-
-        # Extract all skills from resume
-        skills = extract_all_skills(resume_text)
 
         scored = score_job_match(resume_text, candidate_jobs)
         top_matches = scored[:top_n]
@@ -3432,16 +3465,19 @@ def match_resume() -> Any:
                 "Tailoring": min(ats_score * 1.2, 1.0)
             },
             "feedback": ats_result.get("feedback", "Resume analysis complete."),
+            "resume_profile": {
+                "skills": {
+                    "technical_skills": skills["technical_skills"],
+                    "soft_skills": skills["soft_skills"],
+                    "non_technical_skills": skills["non_technical_skills"]
+                },
+                "skills_used_for_matching": all_skills
+            },
             "matches": top_matches,
             "total_jobs_considered": len(candidate_jobs),
+            "jobs_fetched_count": len(candidate_jobs),
             "experience_level": experience_level,
-            "resume_domains": resume_domains,
-            "resume_chars_extracted": len(resume_text),
-            "skills_detected": {
-                "technical_skills": skills["technical_skills"],
-                "soft_skills": skills["soft_skills"],
-                "non_technical_skills": skills["non_technical_skills"]
-            }
+            "resume_chars_extracted": len(resume_text)
         })
 
     except HTTPException:
