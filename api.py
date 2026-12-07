@@ -2987,6 +2987,38 @@ def extract_all_skills(resume_text: str) -> Dict[str, List[str]]:
     }
 
 
+def fetch_all_jobs_from_scrapers(timeout_seconds: int = 25) -> List[Dict[str, Any]]:
+    """Fetch jobs from all available scrapers in parallel with timeout.
+    Returns combined list of all jobs from all sources."""
+    import concurrent.futures as _cf
+
+    sources = {s.__name__.replace("scrape_", ""): s for s in rjs.SCRAPERS}
+    logger.info(f"Fetching jobs from {len(sources)} sources in parallel...")
+
+    all_jobs = []
+    pool = _cf.ThreadPoolExecutor(max_workers=max(len(sources), 1))
+    futures = {pool.submit(s): s.__name__.replace("scrape_", "") for s in sources.values()}
+
+    try:
+        for fut in _cf.as_completed(futures, timeout=timeout_seconds):
+            name = futures[fut]
+            try:
+                results = fut.result()
+                all_jobs.extend(results)
+                logger.info(f"  {name}: {len(results)} jobs fetched")
+            except Exception as e:
+                logger.warning(f"  {name}: Failed - {str(e)[:40]}")
+    except _cf.TimeoutError:
+        for fut, name in futures.items():
+            if not fut.done():
+                logger.warning(f"  {name}: timed out after {timeout_seconds}s")
+    finally:
+        pool.shutdown(wait=False)
+
+    logger.info(f"Total jobs fetched: {len(all_jobs)}")
+    return all_jobs
+
+
 def fetch_jobs_by_skills(skills: List[str], experience_level: str, all_jobs: List[Dict[str, Any]], limit: int = 100) -> List[Dict[str, Any]]:
     """Fetch jobs matching the extracted skills from resume.
     Searches job titles, descriptions, and domains for skill keywords.
@@ -3645,6 +3677,107 @@ def get_jobs_by_domain(domain: str) -> Any:
             "error": f"Failed to fetch jobs for domain: {str(e)}",
             "jobs": [],
             "note": "Make sure to fetch jobs first using /api/fetch"
+        }), 500
+
+
+@app.route("/api/jobs/domain-live/<domain>", methods=["GET"])
+@limiter.limit("5 per minute")
+def get_jobs_by_domain_live(domain: str) -> Any:
+    """Get fresh jobs for a specific domain by fetching from all scrapers in real-time.
+    Filters fetched jobs by domain keywords."""
+    try:
+        import domain_job_scraper
+
+        limit = min(max(int(request.args.get("limit", 50)), 1), 100)
+
+        # Fetch fresh jobs from all scrapers
+        all_jobs = fetch_all_jobs_from_scrapers(timeout_seconds=25)
+
+        if not all_jobs:
+            return jsonify({
+                "success": False,
+                "error": "Could not fetch jobs from any source",
+                "jobs": [],
+                "storage": "live-scrapers",
+                "note": "All scrapers timed out or failed"
+            }), 503
+
+        # Filter by domain
+        result = domain_job_scraper.get_domain_jobs(domain, all_jobs, limit=limit)
+        result["from_cache"] = False
+        result["storage"] = "live-scrapers"
+        result["total_fetched"] = len(all_jobs)
+        result["note"] = "Fresh jobs fetched from all sources"
+
+        logger.info(f"Domain '{domain}': fetched {len(all_jobs)} jobs, filtered to {len(result.get('jobs', []))} matches")
+
+        return jsonify(result)
+
+    except Exception as e:
+        logger.error(f"Failed to get live domain jobs for {domain}: {e}")
+        return jsonify({
+            "success": False,
+            "error": f"Failed to fetch jobs for domain: {str(e)}",
+            "jobs": [],
+            "storage": "live-scrapers",
+            "note": "Error fetching from scrapers"
+        }), 500
+
+
+@app.route("/api/jobs/skills-match", methods=["POST"])
+@limiter.limit("5 per minute")
+def get_jobs_by_skills_live() -> Any:
+    """Get fresh jobs matching resume skills by fetching from all scrapers in real-time.
+    Filters fetched jobs by skill keyword matching."""
+    try:
+        data = request.get_json(silent=True) or {}
+        skills = data.get("skills", [])
+        limit = min(max(int(data.get("limit", 50)), 1), 100)
+
+        if not skills:
+            return jsonify({
+                "success": False,
+                "error": "No skills provided",
+                "jobs": []
+            }), 400
+
+        # Fetch fresh jobs from all scrapers
+        all_jobs = fetch_all_jobs_from_scrapers(timeout_seconds=25)
+
+        if not all_jobs:
+            return jsonify({
+                "success": False,
+                "error": "Could not fetch jobs from any source",
+                "jobs": [],
+                "storage": "live-scrapers",
+                "note": "All scrapers timed out or failed"
+            }), 503
+
+        # Filter by skills using the skill-based job fetching function
+        matched_jobs = fetch_jobs_by_skills(skills, "", all_jobs, limit=limit)
+
+        result = {
+            "success": True,
+            "skills": skills,
+            "total_fetched": len(all_jobs),
+            "jobs_matched": len(matched_jobs),
+            "jobs": matched_jobs,
+            "storage": "live-scrapers",
+            "note": "Fresh jobs fetched from all sources and matched by skills"
+        }
+
+        logger.info(f"Skills {skills}: fetched {len(all_jobs)} jobs, matched {len(matched_jobs)}")
+
+        return jsonify(result)
+
+    except Exception as e:
+        logger.error(f"Failed to get live skill-matched jobs: {e}")
+        return jsonify({
+            "success": False,
+            "error": f"Failed to fetch jobs by skills: {str(e)}",
+            "jobs": [],
+            "storage": "live-scrapers",
+            "note": "Error fetching from scrapers"
         }), 500
 
 
