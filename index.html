@@ -210,6 +210,11 @@
                     <h3 class="card-title">💡 Pro Tips</h3>
                     <ul style="list-style: none; font-size: 13px; color: var(--gray); line-height: 2;"><li>✨ Upload your resume for AI matching</li><li>✨ Check new jobs daily</li><li>✨ Apply to multiple opportunities</li><li>✨ Update your profile regularly</li></ul>
                 </div>
+                <div class="sidebar-card" id="accelerators-section">
+                    <h3 class="card-title">🚀 Startup Accelerators</h3>
+                    <p style="font-size: 13px; color: var(--muted); margin-bottom: 16px;">Thinking of building your own company instead? Explore funding & mentorship programs like Y Combinator, 500 Global and Antler.</p>
+                    <button class="btn btn-primary" id="openAcceleratorsBtn" style="width: 100%;">Explore Accelerators</button>
+                </div>
             </aside>
 
             <section class="job-section" id="discover-section">
@@ -327,6 +332,39 @@
         </div>
     </div>
 
+    <!-- Accelerators Modal -->
+    <div id="acceleratorsModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 2000; overflow-y: auto; padding: 40px 20px;">
+        <div style="background: white; border-radius: 20px; padding: 40px; max-width: 1000px; width: 100%; margin: 0 auto; box-shadow: 0 20px 60px rgba(0,0,0,0.3);">
+            <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 20px;">
+                <div>
+                    <h2 style="margin: 0; font-size: 28px; font-weight: 700; color: #2d2520;">🚀 Startup Accelerators</h2>
+                    <p style="color: #6b6158; margin-top: 8px;">Funding, mentorship & networking programs for founders</p>
+                </div>
+                <button id="closeAcceleratorsModal" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #9b8b7e;">✕</button>
+            </div>
+
+            <div style="display: flex; gap: 12px; margin-bottom: 24px; flex-wrap: wrap;">
+                <select class="filter-select" id="accTierFilter" style="padding: 10px 14px;">
+                    <option value="">All Tiers</option>
+                    <option value="TIER 1">Tier 1 (Recommended)</option>
+                    <option value="TIER 2">Tier 2 (Good)</option>
+                    <option value="NOT RECOMMENDED">Not Recommended</option>
+                </select>
+                <select class="filter-select" id="accIndiaFilter" style="padding: 10px 14px;">
+                    <option value="">All Regions</option>
+                    <option value="YES">India Access: Yes</option>
+                    <option value="LIMITED">India Access: Limited</option>
+                </select>
+            </div>
+
+            <div id="acceleratorsLoading" style="text-align: center; padding: 40px;">
+                <div style="display: inline-block; width: 40px; height: 40px; border: 4px solid #fed7aa; border-top-color: #d97706; border-radius: 50%; animation: spin 1s linear infinite;"></div>
+            </div>
+
+            <div id="acceleratorsContainer" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px;"></div>
+        </div>
+    </div>
+
     <style>
         @keyframes spin {
             to { transform: rotate(360deg); }
@@ -334,6 +372,28 @@
         #resumeModal[style*="display: flex"] {
             display: flex !important;
         }
+        .accelerator-card {
+            border: 2px solid rgba(217,119,6,0.2);
+            border-radius: 14px;
+            padding: 18px;
+            background: #fff;
+            transition: transform 0.15s, box-shadow 0.15s;
+        }
+        .accelerator-card:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 10px 24px rgba(0,0,0,0.1);
+        }
+        .accelerator-tier {
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+        .accelerator-tier.tier-1 { background: #d4edda; color: #155724; }
+        .accelerator-tier.tier-2 { background: #fff3cd; color: #856404; }
+        .accelerator-tier.tier-none { background: #f8d7da; color: #721c24; }
     </style>
 
     <script>
@@ -343,6 +403,77 @@
         let isNewUser = false;
         let currentPage = 1;
         let userIsAdmin = false;
+
+        // CSRF protection: fetch the session's token once, then attach it to
+        // every same-origin state-changing request automatically so none of
+        // the existing fetch() call sites need to be touched individually.
+        let csrfToken = null;
+        async function refreshCsrfToken() {
+            try {
+                const res = await fetch(`${API}/auth/csrf-token`, { credentials: 'include' });
+                if (res.ok) {
+                    const data = await res.json();
+                    csrfToken = data.csrf_token;
+                }
+            } catch (error) {
+                console.error('Could not fetch CSRF token:', error);
+            }
+        }
+        refreshCsrfToken();
+
+        const _origFetch = window.fetch;
+        window.fetch = async function (input, init) {
+            init = init || {};
+            const method = (init.method || 'GET').toUpperCase();
+            const url = typeof input === 'string' ? input : input.url;
+            const isSameOrigin = url.startsWith('/') || url.startsWith(window.location.origin);
+            const isMutating = isSameOrigin && ['POST', 'PUT', 'DELETE'].includes(method);
+
+            if (isMutating) {
+                init.headers = init.headers instanceof Headers
+                    ? init.headers
+                    : new Headers(init.headers || {});
+                if (csrfToken) {
+                    init.headers.set('X-CSRF-Token', csrfToken);
+                }
+            }
+
+            const response = await _origFetch(input, init);
+
+            // The cached token can go stale (long-lived tab, server restart).
+            // Self-heal once: refresh the token and retry the same request.
+            if (isMutating && response.status === 403) {
+                await refreshCsrfToken();
+                init.headers.set('X-CSRF-Token', csrfToken);
+                return _origFetch(input, init);
+            }
+
+            // By the time this page is served the user was signed in (the
+            // server redirects anonymous visitors to /login before sending
+            // this HTML at all), so a 401 on any later API call means the
+            // session expired mid-visit, not that the user was never signed
+            // in. /api/auth/* is excluded: its own 401s (bad/expired Google
+            // token, not-signed-in probes) aren't a "this session expired"
+            // signal and must not trigger a redirect loop.
+            if (isSameOrigin && response.status === 401 && !url.includes('/api/auth/')) {
+                handleSessionExpired();
+            }
+
+            return response;
+        };
+
+        let sessionExpiredHandled = false;
+        function handleSessionExpired() {
+            if (sessionExpiredHandled) return;
+            sessionExpiredHandled = true;
+
+            sessionStorage.removeItem('userIsAdmin');
+            sessionStorage.removeItem('onboardingShown');
+            sessionStorage.removeItem('previousJobsHTML');
+
+            alert('Your session has expired. Please sign in again.');
+            window.location.href = '/login';
+        }
 
         // Toggle between admin dashboard and job portal
         function toggleAdminMode() {
@@ -898,6 +1029,99 @@
             await disableNonWorkingSources();
             loadJobs();
         });
+
+        // ============ ACCELERATORS ============
+        function openAcceleratorsModal() {
+            document.getElementById('acceleratorsModal').style.display = 'flex';
+            loadAccelerators();
+        }
+
+        function closeAcceleratorsModal() {
+            document.getElementById('acceleratorsModal').style.display = 'none';
+        }
+
+        async function loadAccelerators() {
+            const loading = document.getElementById('acceleratorsLoading');
+            const container = document.getElementById('acceleratorsContainer');
+            loading.style.display = 'block';
+            container.innerHTML = '';
+
+            try {
+                const tier = document.getElementById('accTierFilter').value;
+                const india = document.getElementById('accIndiaFilter').value;
+                const params = new URLSearchParams();
+                if (tier) params.append('tier', tier);
+                if (india) params.append('india', india);
+
+                const response = await fetch(`${API}/accelerators?${params.toString()}`, {
+                    credentials: 'include'
+                });
+
+                if (response.status === 401) {
+                    container.innerHTML = '<p style="grid-column: 1/-1; text-align:center; color:#6b6158;">Please sign in to explore accelerators.</p>';
+                    return;
+                }
+
+                const data = await response.json();
+                if (!data.success || !data.accelerators.length) {
+                    container.innerHTML = '<p style="grid-column: 1/-1; text-align:center; color:#6b6158;">No accelerators match these filters.</p>';
+                    return;
+                }
+
+                container.innerHTML = data.accelerators.map(acc => {
+                    const tierClass = acc.tier === 'TIER 1' ? 'tier-1' : (acc.tier === 'TIER 2' ? 'tier-2' : 'tier-none');
+                    const indiaIcon = acc.india_access === 'YES' ? '🟢' : (acc.india_access === 'LIMITED' ? '🟡' : '🔴');
+                    const funding = acc.funding_amount ? `$${Number(acc.funding_amount).toLocaleString()}` : 'No funding';
+                    return `
+                        <div class="accelerator-card">
+                            <span class="accelerator-tier ${tierClass}">${acc.tier || ''}</span>
+                            <span style="float:right;">${indiaIcon}</span>
+                            <h3 style="margin: 8px 0 4px 0; font-size: 16px;">${acc.name}</h3>
+                            <p style="font-size: 13px; color: #6b6158; margin: 4px 0;"><strong>${acc.cost_model || ''}</strong></p>
+                            <p style="font-size: 12px; color: #9b8b7e; margin: 4px 0;">${funding} · ${acc.duration_weeks || '?'} weeks · ${acc.acceptance_rate || 'N/A'} acceptance</p>
+                            <p style="font-size: 12px; color: #6b6158; margin: 8px 0; min-height: 32px;">${acc.key_features || ''}</p>
+                            <div style="display: flex; gap: 8px; margin-top: 12px;">
+                                <button class="btn btn-outline" style="flex:1; padding: 8px; font-size: 12px;" onclick="bookmarkAccelerator(${acc.id}, this)">⭐ Bookmark</button>
+                                <a href="${acc.website || '#'}" target="_blank" rel="noopener" class="btn btn-primary" style="flex:1; padding: 8px; font-size: 12px; text-align:center; text-decoration:none;">Apply →</a>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch (error) {
+                console.error('Error loading accelerators:', error);
+                container.innerHTML = '<p style="grid-column: 1/-1; text-align:center; color:#6b6158;">Could not load accelerators. Please try again.</p>';
+            } finally {
+                loading.style.display = 'none';
+            }
+        }
+
+        async function bookmarkAccelerator(accId, btn) {
+            if (!currentUser) {
+                alert('Please sign in first.');
+                return;
+            }
+            try {
+                const response = await fetch(`${API}/accelerators/bookmark`, {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accelerator_id: accId })
+                });
+                if (response.ok) {
+                    btn.textContent = '✅ Bookmarked';
+                    btn.disabled = true;
+                } else {
+                    alert('Could not bookmark this accelerator. Please try again.');
+                }
+            } catch (error) {
+                console.error('Error bookmarking accelerator:', error);
+            }
+        }
+
+        document.getElementById('openAcceleratorsBtn').addEventListener('click', openAcceleratorsModal);
+        document.getElementById('closeAcceleratorsModal').addEventListener('click', closeAcceleratorsModal);
+        document.getElementById('accTierFilter').addEventListener('change', loadAccelerators);
+        document.getElementById('accIndiaFilter').addEventListener('change', loadAccelerators);
 
         document.getElementById('logoutBtn').addEventListener('click', async function() {
             if(!confirm('Logout?')) return;

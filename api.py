@@ -14,13 +14,13 @@ import secrets
 import remote_job_scraper as rjs
 import enggroom_scraper
 import hackathon_scraper
+import domain_job_scraper
 import json
 import re
 from datetime import datetime, timedelta
 import threading
 import time
 import os
-import sys
 import mysql.connector
 import requests
 from mysql.connector import Error
@@ -270,7 +270,20 @@ _AUTH_EXEMPT_ENDPOINTS = {"google_sign_in", "auth_me", "auth_config", "static", 
 
 @app.before_request
 def require_login():
-    # Authentication required - pages redirect to login, APIs can use default user
+    # Non-API routes (frontend pages, static assets) are always served
+    # unauthenticated so the sign-in page/overlay can load at all.
+    if not request.path.startswith("/api/"):
+        return None
+
+    if request.endpoint in _AUTH_EXEMPT_ENDPOINTS:
+        return None
+
+    if not session.get("user"):
+        return jsonify({
+            "success": False,
+            "error": "Not signed in. Please sign in with Google."
+        }), 401
+
     return None
 
 @app.route("/api/auth/google", methods=["POST"])
@@ -366,11 +379,9 @@ def get_csrf_token() -> Any:
 def validate_csrf_token():
     """Middleware to validate CSRF tokens on POST/DELETE requests."""
     if request.method in ["POST", "DELETE", "PUT"]:
-        # Skip CSRF check for auth endpoints, file uploads, and admin management endpoints
+        # Skip CSRF check for auth endpoints and file uploads
         if (request.path.startswith("/api/auth/") or
-            request.path.startswith("/api/resources/") or
-            request.path.startswith("/api/students/") or
-            request.path.startswith("/api/projects/")):
+            request.path.startswith("/api/resources/")):
             return
 
         token_from_header = request.headers.get("X-CSRF-Token", "")
@@ -383,11 +394,9 @@ def validate_csrf_token():
 
 @app.before_request
 def before_request():
-    """CSRF validation disabled - API is public"""
-    # csrf_error = validate_csrf_token()
-    # if csrf_error:
-    #     return csrf_error
-    pass
+    csrf_error = validate_csrf_token()
+    if csrf_error:
+        return csrf_error
 
 
 @app.route("/api/auth/config", methods=["GET"])
@@ -1605,6 +1614,55 @@ def init_db() -> bool:
         if "idx_owner_email" not in hackathons_indexes:
             cursor.execute("ALTER TABLE hackathons ADD INDEX idx_owner_email (owner_email)")
             conn.commit()
+
+        # Accelerators table: curated list of startup accelerators/incubators
+        # (Y Combinator, 500 Global, etc.) shown to users as an alternative
+        # career path alongside jobs/resources/hackathons.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS accelerators (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(255) NOT NULL UNIQUE,
+            description TEXT,
+            website VARCHAR(500),
+            cost_model VARCHAR(100),
+            equity_taken DECIMAL(5,2),
+            funding_amount INT,
+            duration_weeks INT,
+            focus_stage VARCHAR(100),
+            regions VARCHAR(500),
+            india_access VARCHAR(50),
+            institutional_tieups TEXT,
+            key_features TEXT,
+            acceptance_rate VARCHAR(50),
+            mentor_count INT,
+            success_stories VARCHAR(500),
+            tier VARCHAR(20),
+            is_active BOOLEAN DEFAULT TRUE,
+            added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            INDEX idx_tier (tier),
+            INDEX idx_india_access (india_access),
+            INDEX idx_active (is_active)
+        )
+        """)
+        conn.commit()
+
+        # Per-user bookmarks/application tracking against accelerators.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_accelerators (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            user_email VARCHAR(255) NOT NULL,
+            accelerator_id INT NOT NULL,
+            status VARCHAR(100) DEFAULT 'interested',
+            applied_date DATETIME,
+            notes TEXT,
+            bookmarked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (accelerator_id) REFERENCES accelerators(id) ON DELETE CASCADE,
+            INDEX idx_user_email (user_email),
+            UNIQUE KEY uq_user_accel (user_email, accelerator_id)
+        )
+        """)
+        conn.commit()
 
         # Domain projects table
         cursor.execute("""
@@ -3019,7 +3077,7 @@ def fetch_all_jobs_from_scrapers(timeout_seconds: int = 25) -> List[Dict[str, An
     return all_jobs
 
 
-def fetch_jobs_by_skills(skills: List[str], experience_level: str, all_jobs: List[Dict[str, Any]], limit: int = 100) -> List[Dict[str, Any]]:
+def fetch_jobs_by_skills(skills: List[str], all_jobs: List[Dict[str, Any]], limit: int = 100) -> List[Dict[str, Any]]:
     """Fetch jobs matching the extracted skills from resume.
     Searches job titles, descriptions, and domains for skill keywords.
     Returns deduplicated jobs sorted by relevance."""
@@ -3424,7 +3482,7 @@ def match_resume() -> Any:
             level_filtered_jobs = [j for j in all_jobs if is_experienced_job(j)]
 
         # Fetch jobs matching the extracted skills dynamically
-        candidate_jobs = fetch_jobs_by_skills(all_skills, experience_level, level_filtered_jobs, limit=200)
+        candidate_jobs = fetch_jobs_by_skills(all_skills, level_filtered_jobs, limit=200)
 
         if not candidate_jobs:
             logger.info(f"Resume '{original_filename}': no {experience_level} jobs in the DB matching extracted skills")
@@ -3686,9 +3744,13 @@ def get_jobs_by_domain_live(domain: str) -> Any:
     """Get fresh jobs for a specific domain by fetching from all scrapers in real-time.
     Filters fetched jobs by domain keywords."""
     try:
-        import domain_job_scraper
-
-        limit = min(max(int(request.args.get("limit", 50)), 1), 100)
+        try:
+            limit = min(max(int(request.args.get("limit", 50)), 1), 100)
+        except (ValueError, TypeError):
+            return jsonify({
+                "success": False,
+                "error": "Invalid limit parameter. Must be an integer."
+            }), 400
 
         # Fetch fresh jobs from all scrapers
         all_jobs = fetch_all_jobs_from_scrapers(timeout_seconds=25)
@@ -3732,7 +3794,13 @@ def get_jobs_by_skills_live() -> Any:
     try:
         data = request.get_json(silent=True) or {}
         skills = data.get("skills", [])
-        limit = min(max(int(data.get("limit", 50)), 1), 100)
+        try:
+            limit = min(max(int(data.get("limit", 50)), 1), 100)
+        except (ValueError, TypeError):
+            return jsonify({
+                "success": False,
+                "error": "Invalid limit parameter. Must be an integer."
+            }), 400
 
         if not skills:
             return jsonify({
@@ -3754,7 +3822,7 @@ def get_jobs_by_skills_live() -> Any:
             }), 503
 
         # Filter by skills using the skill-based job fetching function
-        matched_jobs = fetch_jobs_by_skills(skills, "", all_jobs, limit=limit)
+        matched_jobs = fetch_jobs_by_skills(skills, all_jobs, limit=limit)
 
         result = {
             "success": True,
@@ -4762,49 +4830,6 @@ def log_event_endpoint() -> Any:
         return jsonify({"error": str(e)}), 500
 
 
-if __name__ == "__main__":
-    logger.info("=" * 60)
-    logger.info("Job Portal API Starting (MySQL)...")
-    logger.info("=" * 60)
-
-    # Initialize database
-    db_ready = init_db()
-    if db_ready:
-        logger.info(f"Storage: MySQL Database")
-        logger.info(f"Host: {MYSQL_CONFIG['host']}")
-        logger.info(f"Database: {MYSQL_CONFIG['database']}")
-        logger.info(f"User: {MYSQL_CONFIG['user']}")
-        logger.info(f"Server: http://localhost:5000")
-        logger.info("=" * 60)
-        logger.info("API Ready to serve requests")
-    else:
-        # Do NOT exit here. Previously a database problem meant the process
-        # died at startup with no page to look at. Starting degraded lets
-        # the UI load, sign-in work, /api/health report "degraded", and data
-        # endpoints return a clear 503 - which is far easier to diagnose
-        # than a server that silently isn't running.
-        logger.error("Database initialization failed. Please check:")
-        logger.error("  - MySQL server is running")
-        logger.error("  - Database credentials in .env file are correct")
-        logger.error("  - Port 3306 is accessible")
-        logger.warning(
-            "Starting anyway in DEGRADED mode: the page and sign-in will "
-            "load, /api/health will report the database as down, and data "
-            "endpoints will return HTTP 503 instead of empty results. "
-            "Fix the config above and restart to recover."
-        )
-        logger.info(f"Server: http://localhost:5000")
-        logger.info("=" * 60)
-
-    # Debug mode enables Werkzeug's interactive debugger, which allows
-    # arbitrary code execution from the browser on an unhandled
-    # exception. Default to off; only enable via explicit opt-in in .env.
-    flask_debug = os.getenv('FLASK_DEBUG', 'False').lower() == 'true'
-    if flask_debug:
-        logger.warning("FLASK_DEBUG is enabled - do not expose this server beyond localhost")
-    # threaded=True: with 17 selectable scraper sources (several doing
-    # multi-page pagination with time.sleep(1) between pages), a single
-    # /api/fetch call can now take minutes. Werkzeug's dev server is
 # ============ OPPORTUNITIES & CONSULTANCIES ============
 OPPORTUNITIES = [
     {
@@ -5205,15 +5230,299 @@ def download_groups_template():
         logger.error(f"Error serving groups template: {e}")
         return jsonify({"error": "Template not found"}), 404
 
-if __name__ == "__main__":
-    # Initialize database
-    if not init_db():
-        logger.error("Failed to initialize database")
-        sys.exit(1)
 
-    # single-threaded by default, which would freeze the ENTIRE app -
-    # every other endpoint, even the static page - for that whole
-    # duration. Safe to enable here since the one piece of shared
-    # mutable state (the in-memory jobs cache) already uses its own
-    # threading.Lock().
+# ============ ACCELERATORS ============
+# Curated startup accelerator/incubator directory (Y Combinator, 500
+# Global, Antler, etc.) shown as an alternative career path alongside jobs.
+
+@app.route("/api/accelerators", methods=["GET"])
+def get_accelerators():
+    """List active accelerators, optionally filtered by tier/India access."""
+    conn = None
+    cursor = None
+    try:
+        tier = request.args.get("tier")
+        india = request.args.get("india")
+
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"success": False, "error": "Database connection failed"}), 500
+
+        cursor = conn.cursor(dictionary=True)
+        query = "SELECT * FROM accelerators WHERE is_active = TRUE"
+        params = []
+
+        if tier:
+            query += " AND tier = %s"
+            params.append(tier)
+        if india:
+            query += " AND india_access = %s"
+            params.append(india.upper())
+
+        query += " ORDER BY FIELD(tier, 'TIER 1', 'TIER 2', 'NOT RECOMMENDED'), name"
+        cursor.execute(query, params)
+        results = cursor.fetchall()
+
+        return jsonify({"success": True, "count": len(results), "accelerators": results})
+    except Exception as e:
+        logger.error(f"Error fetching accelerators: {e}")
+        return jsonify({"success": False, "error": "Failed to load accelerators"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+@app.route("/api/accelerators/<int:accelerator_id>", methods=["GET"])
+def get_accelerator(accelerator_id):
+    """Get a single accelerator's full details."""
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"success": False, "error": "Database connection failed"}), 500
+
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT * FROM accelerators WHERE id = %s", (accelerator_id,))
+        result = cursor.fetchone()
+
+        if not result:
+            return jsonify({"success": False, "error": "Accelerator not found"}), 404
+
+        return jsonify({"success": True, "accelerator": result})
+    except Exception as e:
+        logger.error(f"Error fetching accelerator {accelerator_id}: {e}")
+        return jsonify({"success": False, "error": "Failed to load accelerator"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+@app.route("/api/accelerators/bookmark", methods=["POST"])
+def bookmark_accelerator():
+    """Bookmark an accelerator for the signed-in user."""
+    user = session.get("user")
+    if not user:
+        return jsonify({"success": False, "error": "Not signed in"}), 401
+
+    conn = None
+    cursor = None
+    try:
+        data = request.get_json(silent=True) or {}
+        accelerator_id = data.get("accelerator_id")
+        if not accelerator_id:
+            return jsonify({"success": False, "error": "accelerator_id is required"}), 400
+
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"success": False, "error": "Database connection failed"}), 500
+
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO user_accelerators (user_email, accelerator_id)
+            VALUES (%s, %s)
+            ON DUPLICATE KEY UPDATE bookmarked_at = NOW()
+        """, (user["email"], accelerator_id))
+        conn.commit()
+
+        return jsonify({"success": True, "message": "Bookmarked"})
+    except mysql.connector.errors.IntegrityError:
+        return jsonify({"success": False, "error": "Accelerator not found"}), 404
+    except Exception as e:
+        logger.error(f"Error bookmarking accelerator: {e}")
+        return jsonify({"success": False, "error": "Failed to bookmark"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+@app.route("/api/accelerators/unbookmark", methods=["POST"])
+def unbookmark_accelerator():
+    """Remove a bookmark for the signed-in user."""
+    user = session.get("user")
+    if not user:
+        return jsonify({"success": False, "error": "Not signed in"}), 401
+
+    conn = None
+    cursor = None
+    try:
+        data = request.get_json(silent=True) or {}
+        accelerator_id = data.get("accelerator_id")
+        if not accelerator_id:
+            return jsonify({"success": False, "error": "accelerator_id is required"}), 400
+
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"success": False, "error": "Database connection failed"}), 500
+
+        cursor = conn.cursor()
+        cursor.execute("""
+            DELETE FROM user_accelerators
+            WHERE user_email = %s AND accelerator_id = %s
+        """, (user["email"], accelerator_id))
+        conn.commit()
+
+        return jsonify({"success": True, "message": "Bookmark removed"})
+    except Exception as e:
+        logger.error(f"Error unbookmarking accelerator: {e}")
+        return jsonify({"success": False, "error": "Failed to remove bookmark"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+@app.route("/api/my-accelerators", methods=["GET"])
+def get_my_accelerators():
+    """List the signed-in user's bookmarked accelerators."""
+    user = session.get("user")
+    if not user:
+        return jsonify({"success": False, "error": "Not signed in"}), 401
+
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"success": False, "error": "Database connection failed"}), 500
+
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT a.*, ua.status, ua.bookmarked_at
+            FROM accelerators a
+            JOIN user_accelerators ua ON a.id = ua.accelerator_id
+            WHERE ua.user_email = %s
+            ORDER BY ua.bookmarked_at DESC
+        """, (user["email"],))
+        results = cursor.fetchall()
+
+        return jsonify({"success": True, "accelerators": results})
+    except Exception as e:
+        logger.error(f"Error fetching user's accelerators: {e}")
+        return jsonify({"success": False, "error": "Failed to load bookmarks"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+@app.route("/api/admin/accelerators", methods=["POST"])
+def admin_add_accelerator():
+    """Admin-only: add or update an accelerator entry."""
+    user = session.get("user")
+    if not user or not is_admin_user(user.get("email", "")):
+        return jsonify({"success": False, "error": "Admin access required"}), 403
+
+    conn = None
+    cursor = None
+    try:
+        data = request.get_json(silent=True) or {}
+        name = data.get("name")
+        if not name:
+            return jsonify({"success": False, "error": "name is required"}), 400
+
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({"success": False, "error": "Database connection failed"}), 500
+
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO accelerators
+                (name, description, website, cost_model, equity_taken, funding_amount,
+                 duration_weeks, focus_stage, regions, india_access, institutional_tieups,
+                 key_features, acceptance_rate, mentor_count, success_stories, tier)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                description = VALUES(description),
+                website = VALUES(website),
+                cost_model = VALUES(cost_model),
+                equity_taken = VALUES(equity_taken),
+                funding_amount = VALUES(funding_amount),
+                duration_weeks = VALUES(duration_weeks),
+                focus_stage = VALUES(focus_stage),
+                regions = VALUES(regions),
+                india_access = VALUES(india_access),
+                institutional_tieups = VALUES(institutional_tieups),
+                key_features = VALUES(key_features),
+                acceptance_rate = VALUES(acceptance_rate),
+                mentor_count = VALUES(mentor_count),
+                success_stories = VALUES(success_stories),
+                tier = VALUES(tier)
+        """, (
+            name, data.get("description"), data.get("website"), data.get("cost_model"),
+            data.get("equity_taken"), data.get("funding_amount"), data.get("duration_weeks"),
+            data.get("focus_stage"), data.get("regions"), data.get("india_access"),
+            data.get("institutional_tieups"), data.get("key_features"),
+            data.get("acceptance_rate"), data.get("mentor_count"),
+            data.get("success_stories"), data.get("tier")
+        ))
+        conn.commit()
+        new_id = cursor.lastrowid
+
+        return jsonify({"success": True, "id": new_id})
+    except Exception as e:
+        logger.error(f"Error adding/updating accelerator: {e}")
+        return jsonify({"success": False, "error": "Failed to save accelerator"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+if __name__ == "__main__":
+    logger.info("=" * 60)
+    logger.info("Job Portal API Starting (MySQL)...")
+    logger.info("=" * 60)
+
+    db_ready = init_db()
+    if db_ready:
+        logger.info(f"Storage: MySQL Database")
+        logger.info(f"Host: {MYSQL_CONFIG['host']}")
+        logger.info(f"Database: {MYSQL_CONFIG['database']}")
+        logger.info(f"User: {MYSQL_CONFIG['user']}")
+        logger.info(f"Server: http://localhost:5050")
+        logger.info("=" * 60)
+        logger.info("API Ready to serve requests")
+    else:
+        # Do NOT exit here. Previously a database problem meant the process
+        # died at startup with no page to look at. Starting degraded lets
+        # the UI load, sign-in work, /api/health report "degraded", and data
+        # endpoints return a clear 503 - which is far easier to diagnose
+        # than a server that silently isn't running.
+        logger.error("Database initialization failed. Please check:")
+        logger.error("  - MySQL server is running")
+        logger.error("  - Database credentials in .env file are correct")
+        logger.error("  - Port 3306 is accessible")
+        logger.warning(
+            "Starting anyway in DEGRADED mode: the page and sign-in will "
+            "load, /api/health will report the database as down, and data "
+            "endpoints will return HTTP 503 instead of empty results. "
+            "Fix the config above and restart to recover."
+        )
+        logger.info(f"Server: http://localhost:5050")
+        logger.info("=" * 60)
+
+    # Debug mode enables Werkzeug's interactive debugger, which allows
+    # arbitrary code execution from the browser on an unhandled
+    # exception. Default to off; only enable via explicit opt-in in .env.
+    flask_debug = os.getenv('FLASK_DEBUG', 'False').lower() == 'true'
+    if flask_debug:
+        logger.warning("FLASK_DEBUG is enabled - do not expose this server beyond localhost")
+
+    # threaded=True: with 21 selectable scraper sources (several doing
+    # multi-page pagination with time.sleep(1) between pages), a single
+    # /api/fetch call can now take minutes. Single-threaded by default
+    # would freeze the ENTIRE app - every other endpoint, even the static
+    # page - for that whole duration. Safe to enable here since the one
+    # piece of shared mutable state (the in-memory jobs cache) already
+    # uses its own threading.Lock().
     app.run(debug=flask_debug, port=5050, threaded=True)

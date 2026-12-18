@@ -674,6 +674,71 @@
     <script>
         const API_URL = '/api/admin';
 
+        // CSRF protection: fetch the session's token once, then attach it to
+        // every same-origin state-changing request automatically so none of
+        // the existing fetch() call sites need to be touched individually.
+        let csrfToken = null;
+        async function refreshCsrfToken() {
+            try {
+                const res = await fetch('/api/auth/csrf-token', { credentials: 'include' });
+                if (res.ok) {
+                    const data = await res.json();
+                    csrfToken = data.csrf_token;
+                }
+            } catch (error) {
+                console.error('Could not fetch CSRF token:', error);
+            }
+        }
+        refreshCsrfToken();
+
+        const _origFetch = window.fetch;
+        window.fetch = async function (input, init) {
+            init = init || {};
+            const method = (init.method || 'GET').toUpperCase();
+            const url = typeof input === 'string' ? input : input.url;
+            const isSameOrigin = url.startsWith('/') || url.startsWith(window.location.origin);
+            const isMutating = isSameOrigin && ['POST', 'PUT', 'DELETE'].includes(method);
+
+            if (isMutating) {
+                init.headers = init.headers instanceof Headers
+                    ? init.headers
+                    : new Headers(init.headers || {});
+                if (csrfToken) {
+                    init.headers.set('X-CSRF-Token', csrfToken);
+                }
+            }
+
+            const response = await _origFetch(input, init);
+
+            // The cached token can go stale (long-lived tab, server restart).
+            // Self-heal once: refresh the token and retry the same request.
+            if (isMutating && response.status === 403) {
+                await refreshCsrfToken();
+                init.headers.set('X-CSRF-Token', csrfToken);
+                return _origFetch(input, init);
+            }
+
+            // By the time this page is served the user was signed in as an
+            // admin (the server redirects anyone else away before sending
+            // this HTML at all), so a 401 on any later API call means the
+            // session expired mid-visit. /api/auth/* is excluded since its
+            // own 401s aren't a "this session expired" signal.
+            if (isSameOrigin && response.status === 401 && !url.includes('/api/auth/')) {
+                handleSessionExpired();
+            }
+
+            return response;
+        };
+
+        let sessionExpiredHandled = false;
+        function handleSessionExpired() {
+            if (sessionExpiredHandled) return;
+            sessionExpiredHandled = true;
+
+            alert('Your session has expired. Please sign in again.');
+            window.location.href = '/login';
+        }
+
         // Pagination variables
         let allUsers = [];
         let filteredUsers = [];
